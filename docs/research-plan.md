@@ -1,3 +1,5 @@
+> 历史设计文档：当前实现已更新为 rotation crop / C/N 的 schema v2。字段、划分和命令以 README.md 为准。
+
 # 研究计划
 
 ## 课题背景

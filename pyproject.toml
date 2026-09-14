@@ -1,7 +1,7 @@
 [project]
 name = "n2o-pred"
 version = "0.1.0"
-description = "Add your description here"
+description = "Rotation-aware N2O flux prediction with fallow RF and growing-season LSTM"
 readme = "README.md"
 authors = [
     { name = "Leo", email = "95532869+MorePeanuts@users.noreply.github.com" }

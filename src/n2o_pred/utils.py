@@ -24,27 +24,27 @@ def set_seed(seed: int) -> None:
         torch.backends.cudnn.benchmark = False
 
 
-def get_device(device_str: str = "cuda:0") -> torch.device:
+def get_device(device_str: str = 'cuda:0') -> torch.device:
     """获取可用的计算设备"""
-    if device_str.startswith("cuda"):
+    if device_str.startswith('cuda'):
         if torch.cuda.is_available():
             return torch.device(device_str)
         else:
-            print(f"CUDA不可用，使用CPU")
-            return torch.device("cpu")
+            print('CUDA不可用，使用CPU')
+            return torch.device('cpu')
     return torch.device(device_str)
 
 
 def save_json(data: Any, path: Path) -> None:
     """保存JSON文件"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 
 def load_json(path: Path) -> Any:
     """加载JSON文件"""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding='utf-8') as f:
         return json.load(f)
 
 
@@ -57,8 +57,8 @@ def create_logger(
     logger.handlers.clear()
 
     formatter = logging.Formatter(
-        "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
+        '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S',
     )
 
     # 控制台处理器
@@ -69,7 +69,7 @@ def create_logger(
     # 文件处理器
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler = logging.FileHandler(log_file, encoding='utf-8')
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)
 
@@ -98,7 +98,7 @@ class SymlogTransformer:
     def __init__(self, C: float = 1.0):
         self.C = C
 
-    def fit(self, X: np.ndarray) -> "SymlogTransformer":
+    def fit(self, X: np.ndarray) -> 'SymlogTransformer':
         """拟合（无需拟合参数）"""
         return self
 

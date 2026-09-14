@@ -17,11 +17,11 @@ class N2OPredictorRNN(nn.Module):
         num_numeric_dynamic: int,
         categorical_static_cardinalities: list[int],
         categorical_dynamic_cardinalities: list[int],
-        embedding_dim: int = 8,
-        hidden_size: int = 96,
-        num_layers: int = 2,
-        rnn_type: Literal["GRU", "LSTM"] = "GRU",
-        dropout: float = 0.2,
+        embedding_dim: int = 32,
+        hidden_size: int = 256,
+        num_layers: int = 3,
+        rnn_type: Literal['GRU', 'LSTM'] = 'LSTM',
+        dropout: float = 0.3,
         mlp_hidden_dim: int = 64,
     ):
         """
@@ -47,7 +47,7 @@ class N2OPredictorRNN(nn.Module):
         # 静态分类特征的Embedding层
         self.static_embeddings = nn.ModuleList(
             [
-                nn.Embedding(cardinality, embedding_dim)
+                nn.Embedding(cardinality, embedding_dim, padding_idx=0)
                 for cardinality in categorical_static_cardinalities
             ]
         )
@@ -55,15 +55,13 @@ class N2OPredictorRNN(nn.Module):
         # 动态分类特征的Embedding层
         self.dynamic_embeddings = nn.ModuleList(
             [
-                nn.Embedding(cardinality, embedding_dim)
+                nn.Embedding(cardinality, embedding_dim, padding_idx=0)
                 for cardinality in categorical_dynamic_cardinalities
             ]
         )
 
         # 计算静态特征的总维度
-        static_dim = (
-            num_numeric_static + len(categorical_static_cardinalities) * embedding_dim
-        )
+        static_dim = num_numeric_static + len(categorical_static_cardinalities) * embedding_dim
 
         # 静态特征MLP（生成RNN初始hidden state）
         self.static_mlp = nn.Sequential(
@@ -77,9 +75,7 @@ class N2OPredictorRNN(nn.Module):
         )
 
         # 计算动态特征的总维度
-        dynamic_dim = (
-            num_numeric_dynamic + len(categorical_dynamic_cardinalities) * embedding_dim
-        )
+        dynamic_dim = num_numeric_dynamic + len(categorical_dynamic_cardinalities) * embedding_dim
 
         # 动态特征投影层
         self.dynamic_projection = nn.Sequential(
@@ -87,7 +83,7 @@ class N2OPredictorRNN(nn.Module):
         )
 
         # RNN层
-        if rnn_type == "GRU":
+        if rnn_type == 'GRU':
             self.rnn = nn.GRU(
                 hidden_size,
                 hidden_size,
@@ -95,7 +91,7 @@ class N2OPredictorRNN(nn.Module):
                 batch_first=True,
                 dropout=dropout if num_layers > 1 else 0,
             )
-        elif rnn_type == "LSTM":
+        elif rnn_type == 'LSTM':
             self.rnn = nn.LSTM(
                 hidden_size,
                 hidden_size,
@@ -104,7 +100,7 @@ class N2OPredictorRNN(nn.Module):
                 dropout=dropout if num_layers > 1 else 0,
             )
         else:
-            raise ValueError(f"不支持的RNN类型: {rnn_type}")
+            raise ValueError(f'不支持的RNN类型: {rnn_type}')
 
         # 输出层
         self.output_layer = nn.Sequential(
@@ -116,20 +112,25 @@ class N2OPredictorRNN(nn.Module):
 
         # 初始化权重
         self._init_weights()
+        # Schema v2 reserves index 0 for unknown categories. A zero vector avoids
+        # relying on an untrained random embedding when unknown appears at inference.
+        with torch.no_grad():
+            for embedding in (*self.static_embeddings, *self.dynamic_embeddings):
+                embedding.weight[0].zero_()
 
     def _init_weights(self):
         """初始化模型权重"""
         for name, param in self.named_parameters():
-            if "weight" in name:
+            if 'weight' in name:
                 if param.dim() >= 2:
-                    if "rnn" in name:
+                    if 'rnn' in name:
                         nn.init.orthogonal_(param)
                     else:
                         nn.init.xavier_uniform_(param)
                 else:
                     # 对于一维权重，使用正态分布初始化
                     nn.init.normal_(param, mean=0, std=0.01)
-            elif "bias" in name:
+            elif 'bias' in name:
                 nn.init.zeros_(param)
 
     def forward(
@@ -202,7 +203,7 @@ class N2OPredictorRNN(nn.Module):
             dynamic_projected, seq_lengths.cpu(), batch_first=True, enforce_sorted=False
         )
 
-        if self.rnn_type == "LSTM":
+        if self.rnn_type == 'LSTM':
             # LSTM需要cell state
             c0 = torch.zeros_like(h0)
             packed_output, _ = self.rnn(packed_input, (h0, c0))
@@ -215,9 +216,7 @@ class N2OPredictorRNN(nn.Module):
         )  # [batch_size, max_seq_len, hidden_size]
 
         # 4. 输出层
-        predictions = self.output_layer(rnn_output).squeeze(
-            -1
-        )  # [batch_size, max_seq_len]
+        predictions = self.output_layer(rnn_output).squeeze(-1)  # [batch_size, max_seq_len]
 
         return predictions
 
