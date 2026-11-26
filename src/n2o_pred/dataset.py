@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import calendar
 import pickle
+import re
 from pathlib import Path
 from typing import Any
 
@@ -966,6 +968,8 @@ class TifDataLoader:
     }
 
 
+    ENV_FILES = {"Temp": "T.tif", "Prec": "P.tif", "ST": "ST.tif", "WFPS": "WFPS.tif"}
+
     # 排除的分类值（无施肥情况）
     EXCLUDED_FERT = ["NO"]  # fertilization_class 中排除
     EXCLUDED_APPL = ["no"]  # appl_class 中排除
@@ -1016,14 +1020,6 @@ class TifDataLoader:
             "TN": "TN.tif",
         }
 
-        # 动态特征文件映射
-        dynamic_file_map = {
-            "Temp": "T.tif",
-            "Prec": "P.tif",
-            "ST": "ST.tif",
-            "WFPS": "WFPS.tif",
-        }
-
         # 加载静态特征
         self.static_data = {}
         for feat_name, filename in static_file_map.items():
@@ -1037,12 +1033,9 @@ class TifDataLoader:
                     self.crs = src.crs
 
         # 加载动态特征
-        self.dynamic_data = {}
-        for feat_name, filename in dynamic_file_map.items():
-            filepath = self.input_dir / filename
-            with rasterio.open(filepath) as src:
-                self.dynamic_data[feat_name] = src.read()  # shape: (366, 160, 280)
-                self.n_days = src.count
+        self.dynamic_data = self._read_environment(self.input_dir)
+        self.n_days = self.dynamic_data["Temp"].shape[0]
+        self.previous_environment = None
 
         # 加载每个作物的特定数据
         # 结构: {crop_name: {source_name: {"N_amount": ..., "ferdur": ..., "sowdur": ...}}}
@@ -1075,6 +1068,47 @@ class TifDataLoader:
 
         # 获取空间维度
         self.height, self.width = self.static_data["Clay"].shape
+
+    def _read_environment(self, directory: Path) -> dict[str, np.ndarray]:
+        import rasterio
+
+        data = {}
+        for feature, filename in self.ENV_FILES.items():
+            path = directory / filename
+            if not path.is_file():
+                raise FileNotFoundError(f"缺少逐日环境栅格: {path}")
+            with rasterio.open(path) as src:
+                if (
+                    src.shape != self.static_data["Clay"].shape
+                    or src.transform != self.transform
+                    or src.crs != self.crs
+                ):
+                    raise ValueError(f"环境栅格与预测网格不一致: {path}")
+                if data and src.count != data["Temp"].shape[0]:
+                    raise ValueError(f"同一年环境栅格的波段数不一致: {path}")
+                data[feature] = src.read(out_dtype="float32", masked=True).filled(np.nan)
+        return data
+
+    def _previous_year(self) -> tuple[Path, int]:
+        match = re.fullmatch(r"(.*?)([0-9]{4})", self.input_dir.name)
+        if not match:
+            raise ValueError(f"跨年作物需要可识别年份的输入目录: {self.input_dir}")
+        prefix, year = match.groups()
+        previous_year = int(year) - 1
+        directory = self.input_dir.with_name(f"{prefix}{previous_year:04d}")
+        return directory, 366 if calendar.isleap(previous_year) else 365
+
+    @staticmethod
+    def _winter_sowing_day(sowdur: np.ndarray) -> int:
+        """返回跨年季播种的波段下标。0 表示没有需要移到一月前的年末段。"""
+        active = sowdur >= 0
+        end = len(active) - 1
+        if not active[end]:
+            return 0
+        # 播种前可能有休耕段，也可能直接从较大的播后天数重置。
+        starts = active[1:end + 1] & (~active[:end] | (sowdur[1:end + 1] < sowdur[:end]))
+        indices = np.flatnonzero(starts)
+        return int(indices[-1] + 1) if indices.size else 0
 
     def _init_valid_combinations(self):
         """初始化有效的分类特征组合"""
@@ -1156,6 +1190,10 @@ class TifDataLoader:
         valid_indices = np.where(valid_mask)
         n_pixels = len(valid_indices[0])
 
+        winter_source = source_name.endswith("2")
+        if winter_source:
+            prior_dir, prior_days = self._previous_year()
+
         # 构建每个像素的序列数据
         pixel_sequences = []
 
@@ -1179,24 +1217,33 @@ class TifDataLoader:
             dynamic_numeric = np.zeros((self.n_days, num_dynamic_features), dtype=np.float32)
 
             # 创建有效天掩码：sowdur >= 0 表示播种后（有效），sowdur < 0 表示休耕期（无效）
-            valid_days_mask = np.zeros(self.n_days, dtype=bool)
+            sowdur = crop_sowdur[:, row, col]
+            valid_days_mask = sowdur >= 0
+            calendar_days = slice(None)
+            start = 0
+            if winter_source:
+                # 年末沿用上一年的 DOY。平年第 366 波段即使填了数值也不参与预测。
+                valid_days_mask[prior_days:] = False
+                start = self._winter_sowing_day(sowdur[:prior_days])
+            if start:
+                if self.previous_environment is None:
+                    self.previous_environment = self._read_environment(prior_dir)
+                if min(self.n_days, self.previous_environment["Temp"].shape[0]) < prior_days:
+                    raise ValueError(f"{source_name} 缺少上一年 {prior_dir.name} 的 DOY {prior_days}")
+                # 把平年的填充波段留在序列末端，避免影响 1 月的隐状态。
+                calendar_days = np.r_[start:prior_days, :start, prior_days:self.n_days]
 
-            for day in range(self.n_days):
-                sowdur_val = crop_sowdur[day, row, col]
-                is_valid = sowdur_val >= 0  # 播种后为有效天
-                valid_days_mask[day] = is_valid
-
-                dynamic_numeric[day, 0] = self.dynamic_data["Temp"][day, row, col]
-                dynamic_numeric[day, 1] = self.dynamic_data["Prec"][day, row, col]
-                dynamic_numeric[day, 2] = self.dynamic_data["ST"][day, row, col]
-                dynamic_numeric[day, 3] = self.dynamic_data["WFPS"][day, row, col]
-                dynamic_numeric[day, 4] = crop_n_amount[row, col]  # Split N amount (静态值复制到每天)
-                # ferdur: -1 表示尚未施肥，转换为 0
-                ferdur_val = crop_ferdur[day, row, col]
-                dynamic_numeric[day, 5] = max(0.0, ferdur_val)
-                # time_delta: 仅对 rnn-obs 模型添加
-                if model_type == "rnn-obs":
-                    dynamic_numeric[day, 6] = 1.0 if day > 0 else 0.0
+            for column, feature in enumerate(self.ENV_FILES):
+                dynamic_numeric[:, column] = self.dynamic_data[feature][calendar_days, row, col]
+                if start:
+                    dynamic_numeric[:prior_days - start, column] = self.previous_environment[feature][
+                        start:prior_days, row, col
+                    ]
+            dynamic_numeric[:, 4] = crop_n_amount[row, col]
+            dynamic_numeric[:, 5] = np.fmax(0.0, crop_ferdur[calendar_days, row, col])
+            if model_type == "rnn-obs":
+                dynamic_numeric[1:, 6] = 1.0
+            valid_days_mask = valid_days_mask[calendar_days]
 
             # 静态分类特征
             static_categorical = np.array([crop_idx], dtype=np.int64)
@@ -1212,6 +1259,7 @@ class TifDataLoader:
                 "dynamic_numeric": dynamic_numeric,
                 "static_categorical": static_categorical,
                 "dynamic_categorical": dynamic_categorical,
+                "calendar_days": calendar_days if start else None,
                 "valid_days_mask": valid_days_mask,  # 添加有效天掩码
             })
 
@@ -1397,6 +1445,15 @@ class TifPixelDataset(Dataset):
     def get_valid_masks(self) -> np.ndarray:
         """返回所有像素的有效天掩码，shape: (n_pixels, n_days)"""
         return np.array([seq["valid_days_mask"] for seq in self.processed_sequences], dtype=bool)
+
+    def calendar_predictions(self, predictions: np.ndarray) -> np.ndarray:
+        """将模型顺序的逐日预测和有效日掩码一起还原到原始 DOY 波段。"""
+        result = np.where(self.get_valid_masks(), predictions, np.nan)
+        for values, sequence in zip(result, self.pixel_sequences, strict=True):
+            days = sequence.get("calendar_days")
+            if days is not None:
+                values[days] = values.copy()
+        return result
 
     def inverse_transform_targets(self, targets_scaled: np.ndarray) -> np.ndarray:
         """将缩放后的目标值转换回原始空间"""

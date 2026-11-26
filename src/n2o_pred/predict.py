@@ -1148,14 +1148,7 @@ def predict_tif_data(
                     pred_orig = dataset.inverse_transform_targets(pred_scaled)
                     all_predictions.append(pred_orig)
 
-        # 转换为数组
-        predictions_array = np.array(all_predictions)  # shape: (n_pixels, n_days)
-
-        # 获取有效天掩码
-        valid_masks = dataset.get_valid_masks()  # shape: (n_pixels, n_days)
-
-        # 将休耕期（无效天）的预测值设为 NaN
-        predictions_array[~valid_masks] = np.nan
+        predictions_array = dataset.calendar_predictions(np.asarray(all_predictions))
 
         # 获取像素索引
         pixel_indices = dataset.get_pixel_indices()
